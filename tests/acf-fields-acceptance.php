@@ -478,7 +478,7 @@ function acf_get_fields( $group ) {
 acf_register_test_field( array(
 	'key' => 'field_6aaa00000001', 'name' => 'hero_eyebrow', 'type' => 'text', 'parent' => 'group_page_hero',
 ) );
-// The real-site shape (Escondido canary, 2026-10-27): the "Pages" group pulls
+// The real-site shape (canary site, 2026-10-27): the "Pages" group pulls
 // the Hero Banner group in as a SEAMLESS CLONE, so acf_get_fields(group) hands
 // back the hero fields with COMPOSITE keys and bare names. Values must still
 // read (by name → reference row → real field) and the reported key must be
