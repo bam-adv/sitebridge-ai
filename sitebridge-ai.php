@@ -4,7 +4,7 @@
  * Plugin URI:  https://github.com/bam-adv/sitebridge-ai
  * Update URI:  https://github.com/bam-adv/sitebridge-ai
  * Description: Bridges AI tooling (the wp-mcp-hosted connector) to any WordPress site — JSON-LD schema, desktop ACF navigation, and managed redirects, all over REST. Self-updates from GitHub releases.
- * Version:     1.23.0
+ * Version:     1.24.0
  * Author:      Devon Moore
  * Text Domain: sitebridge-ai
  */
@@ -27,7 +27,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  * SiteBridge-branded; only their values stay legacy.
  * ========================================================================== */
 
-define( 'SITEBRIDGE_VERSION', '1.23.0' );
+define( 'SITEBRIDGE_VERSION', '1.24.0' );
 
 // --- Self-update source: set this to your GitHub "owner/repo" ----------------
 if ( ! defined( 'SITEBRIDGE_GH_REPO' ) ) {
@@ -50,6 +50,21 @@ const SITEBRIDGE_UPDATE_PUBKEY = 'wyqOSyyz1b6q9WHI1q7T0+4jnC54bBWpJO2ovTeWmd4=';
 // --- Schema storage (kept as legacy keys for data compatibility) -------------
 const SITEBRIDGE_SCHEMA_META_KEY        = '_bam_schema_jsonld';
 const SITEBRIDGE_SCHEMA_TEMPLATE_PREFIX = 'bam_schema_template_';
+
+// --- Schema render-time normalizer (v1.24) -----------------------------------
+// Rewrites Product nodes in the PRINTED JSON-LD only (stored data untouched):
+// synthesizes aggregateRating from reviews, and turns a bare Product (no
+// offers / review / aggregateRating) into a Service. Set to false in wp-config
+// to print stored schema verbatim, as before v1.24.
+if ( ! defined( 'SITEBRIDGE_SCHEMA_NORMALIZE' ) ) define( 'SITEBRIDGE_SCHEMA_NORMALIZE', true );
+// @type values that count as "the page's LocalBusiness" when a Product becomes
+// a Service (its @id becomes the Service's provider). Filter:
+// `sitebridge_schema_provider_types`.
+const SITEBRIDGE_SCHEMA_PROVIDER_TYPES = array(
+	'LocalBusiness', 'HomeAndConstructionBusiness', 'HVACBusiness', 'Plumber', 'Electrician',
+	'GeneralContractor', 'RoofingContractor', 'HousePainter', 'Locksmith', 'MovingCompany',
+	'AutomotiveBusiness', 'AutoDealer', 'AutoRepair', 'ProfessionalService', 'Store',
+);
 
 // --- Navigation (Profile A v4 theme profile) ----------------------------------
 if ( ! defined( 'SITEBRIDGE_NAV_OPTION_ID' ) )     define( 'SITEBRIDGE_NAV_OPTION_ID', 'option' );
@@ -337,7 +352,8 @@ function sitebridge_schema_render_template( $template, $post_id ) {
 	return $template;
 }
 
-add_action( 'wp_head', function () {
+add_action( 'wp_head', 'sitebridge_schema_print_head', 20 );
+function sitebridge_schema_print_head() {
 	if ( ! is_singular() ) {
 		return;
 	}
@@ -352,9 +368,221 @@ add_action( 'wp_head', function () {
 	if ( empty( $jsonld ) ) {
 		return;
 	}
+	if ( SITEBRIDGE_SCHEMA_NORMALIZE ) {
+		$jsonld = sitebridge_schema_normalize( $jsonld, $post_id );
+	}
 	$safe = str_replace( '</', '<\/', $jsonld );
 	echo "\n<script type=\"application/ld+json\" class=\"sitebridge-schema\">\n" . $safe . "\n</script>\n";
-}, 20 );
+}
+
+/* ----------------------------------------------------------------------------
+ * Render-time normalizer (v1.24). Applied to the final JSON-LD string — per-post
+ * _bam_schema_jsonld or a rendered post-type template — just before printing.
+ * Never writes: stored meta/options and the REST payloads are unchanged.
+ *
+ * Nodes considered: a single top-level object, each element of a top-level
+ * array, and each element of any of those nodes' @graph. A node is a Product
+ * when its @type is "Product" or an array containing "Product".
+ *
+ *  - aggregateRating present (non-empty) → left alone entirely.
+ *  - review non-empty, no aggregateRating (offers or not — Google's "Multiple
+ *    reviews without aggregateRating" fires either way) → every reviewRating.ratingValue and
+ *    .bestRating cast to a number; aggregateRating appended: ratingValue = mean
+ *    rounded to 1 decimal, reviewCount = reviews averaged, bestRating = 5.
+ *    Skipped (casts still applied) when no review has a numeric rating, or a
+ *    review declares a bestRating other than 5 (a mean across scales would be
+ *    a false rating).
+ *  - none of offers / review / aggregateRating, @type exactly Product →
+ *    Service: @id "#product" → "#service"; name, url, brand, description,
+ *    image kept; serviceType = name; provider = {"@id": first LocalBusiness-
+ *    type node's @id in the same document} (omitted when there is none);
+ *    everything else, mainEntityOfPage included, dropped.
+ *
+ * If nothing changes, the ORIGINAL string is returned byte-for-byte (no
+ * re-encode), so pages without an affected Product print exactly as before.
+ * Invalid JSON is returned unchanged and logged.
+ * ------------------------------------------------------------------------- */
+function sitebridge_schema_normalize( $jsonld, $post_id = 0 ) {
+	if ( ! is_string( $jsonld ) || trim( $jsonld ) === '' ) {
+		return $jsonld;
+	}
+	// Objects decode as stdClass so {} vs [] and key order survive a re-encode.
+	$data = json_decode( $jsonld );
+	if ( json_last_error() !== JSON_ERROR_NONE ) {
+		error_log( sprintf(
+			'SiteBridge AI: schema on post %d is not valid JSON (%s) — printed unchanged, not normalized.',
+			(int) $post_id,
+			json_last_error_msg()
+		) );
+		return $jsonld;
+	}
+
+	// Collect node references (top-level object / array elements / @graph).
+	$nodes = array();
+	$tops  = is_array( $data ) ? $data : array( $data );
+	foreach ( $tops as $top ) {
+		if ( ! is_object( $top ) ) {
+			continue;
+		}
+		$nodes[] = $top;
+		if ( isset( $top->{'@graph'} ) && is_array( $top->{'@graph'} ) ) {
+			foreach ( $top->{'@graph'} as $g ) {
+				if ( is_object( $g ) ) {
+					$nodes[] = $g;
+				}
+			}
+		}
+	}
+
+	$provider_id = sitebridge_schema_find_provider_id( $nodes );
+	$changed     = false;
+	$replace     = array(); // spl_object_id(old Product) => new Service node
+
+	foreach ( $nodes as $node ) {
+		$types = isset( $node->{'@type'} ) ? (array) $node->{'@type'} : array();
+		if ( ! in_array( 'Product', $types, true ) ) {
+			continue;
+		}
+		if ( sitebridge_schema_has( $node, 'aggregateRating' ) ) {
+			continue; // the only thing that skips Rule 1
+		}
+		if ( sitebridge_schema_has( $node, 'review' ) ) {
+			$changed = sitebridge_schema_add_aggregate( $node ) || $changed; // Rule 1, offers or not
+			continue;
+		}
+		if ( ! sitebridge_schema_has( $node, 'offers' ) && $types === array( 'Product' ) ) { // offers blocks Rule 2 only
+			$replace[ spl_object_id( $node ) ] = sitebridge_schema_product_to_service( $node, $provider_id );
+			$changed = true;
+		}
+	}
+
+	if ( ! $changed ) {
+		return $jsonld;
+	}
+
+	if ( $replace ) {
+		$swap = function ( $n ) use ( $replace ) {
+			return ( is_object( $n ) && isset( $replace[ spl_object_id( $n ) ] ) ) ? $replace[ spl_object_id( $n ) ] : $n;
+		};
+		$fix_graph = function ( $top ) use ( $swap ) {
+			if ( is_object( $top ) && isset( $top->{'@graph'} ) && is_array( $top->{'@graph'} ) ) {
+				$top->{'@graph'} = array_map( $swap, $top->{'@graph'} );
+			}
+			return $top;
+		};
+		if ( is_array( $data ) ) {
+			$data = array_map( $fix_graph, array_map( $swap, $data ) );
+		} else {
+			$data = $fix_graph( $swap( $data ) );
+		}
+	}
+
+	$out = json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRESERVE_ZERO_FRACTION );
+	if ( $out === false ) {
+		error_log( sprintf( 'SiteBridge AI: schema on post %d could not be re-encoded (%s) — printed unchanged.', (int) $post_id, json_last_error_msg() ) );
+		return $jsonld;
+	}
+	return $out;
+}
+
+/** A property is present when set and not null / "" / [] / {}. */
+function sitebridge_schema_has( $node, $prop ) {
+	if ( ! isset( $node->$prop ) ) {
+		return false;
+	}
+	$v = $node->$prop;
+	return ! ( $v === '' || $v === array() || ( is_object( $v ) && ! get_object_vars( $v ) ) );
+}
+
+/** "5" → 5, "4.5" → 4.5; anything non-numeric is returned as-is. */
+function sitebridge_schema_num( $v ) {
+	if ( is_int( $v ) || is_float( $v ) ) {
+		return $v;
+	}
+	if ( is_string( $v ) && is_numeric( trim( $v ) ) ) {
+		return trim( $v ) + 0;
+	}
+	return $v;
+}
+
+/** Rule 1. Mutates $node; returns true when anything changed. */
+function sitebridge_schema_add_aggregate( $node ) {
+	$reviews = is_array( $node->review ) ? $node->review : array( $node->review ); // a single Review object is legal JSON-LD
+	$changed = false;
+	$ratings = array();
+	$scale_ok = true;
+	foreach ( $reviews as $review ) {
+		if ( ! is_object( $review ) || ! isset( $review->reviewRating ) || ! is_object( $review->reviewRating ) ) {
+			continue;
+		}
+		$rr = $review->reviewRating;
+		foreach ( array( 'ratingValue', 'bestRating' ) as $k ) {
+			if ( isset( $rr->$k ) ) {
+				$num = sitebridge_schema_num( $rr->$k );
+				if ( $num !== $rr->$k ) {
+					$rr->$k  = $num;
+					$changed = true;
+				}
+			}
+		}
+		if ( isset( $rr->bestRating ) ) {
+			$best_is_num = is_int( $rr->bestRating ) || is_float( $rr->bestRating );
+			if ( ! $best_is_num || (float) $rr->bestRating !== 5.0 ) {
+				$scale_ok = false;
+			}
+		}
+		if ( isset( $rr->ratingValue ) && ( is_int( $rr->ratingValue ) || is_float( $rr->ratingValue ) ) ) {
+			$ratings[] = $rr->ratingValue;
+		}
+	}
+	if ( $ratings && $scale_ok ) {
+		$node->aggregateRating = (object) array(
+			'@type'       => 'AggregateRating',
+			'ratingValue' => round( array_sum( $ratings ) / count( $ratings ), 1 ),
+			'reviewCount' => count( $ratings ),
+			'bestRating'  => 5,
+		);
+		$changed = true;
+	}
+	return $changed;
+}
+
+/** Rule 2. Returns a new Service node; the Product node is not mutated. */
+function sitebridge_schema_product_to_service( $node, $provider_id ) {
+	$svc = new stdClass();
+	if ( isset( $node->{'@context'} ) ) {
+		$svc->{'@context'} = $node->{'@context'};
+	}
+	$svc->{'@type'} = 'Service';
+	if ( isset( $node->{'@id'} ) ) {
+		$id = $node->{'@id'};
+		$svc->{'@id'} = ( is_string( $id ) && substr( $id, -8 ) === '#product' ) ? substr( $id, 0, -8 ) . '#service' : $id;
+	}
+	foreach ( array( 'name', 'url', 'brand', 'description', 'image' ) as $k ) {
+		if ( isset( $node->$k ) ) {
+			$svc->$k = $node->$k;
+		}
+	}
+	if ( isset( $node->name ) && is_string( $node->name ) && $node->name !== '' ) {
+		$svc->serviceType = $node->name;
+	}
+	if ( $provider_id !== '' ) {
+		$svc->provider = (object) array( '@id' => $provider_id );
+	}
+	return $svc;
+}
+
+/** @id of the first LocalBusiness-type node in the document, or ''. */
+function sitebridge_schema_find_provider_id( array $nodes ) {
+	$wanted = (array) apply_filters( 'sitebridge_schema_provider_types', SITEBRIDGE_SCHEMA_PROVIDER_TYPES );
+	foreach ( $nodes as $node ) {
+		$types = isset( $node->{'@type'} ) ? (array) $node->{'@type'} : array();
+		if ( array_intersect( $types, $wanted ) && isset( $node->{'@id'} ) && is_string( $node->{'@id'} ) && $node->{'@id'} !== '' ) {
+			return $node->{'@id'};
+		}
+	}
+	return '';
+}
 
 add_action( 'rest_api_init', function () {
 	register_rest_route( SITEBRIDGE_SCHEMA_NS, '/template/(?P<post_type>[a-zA-Z0-9_-]+)', array(
