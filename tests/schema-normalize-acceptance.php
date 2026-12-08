@@ -6,7 +6,8 @@
  * (sitebridge_schema_print_head) against stubbed post meta / options, and the
  * pure sitebridge_schema_normalize() directly. Covers the five spec tests
  * (3 reviews rated "5"; 5/4/5 → 4.7; bare Product → Service; Product with
- * offers unchanged; no-Product pages byte-identical) plus @graph / top-level
+ * offers + reviews gets aggregateRating, offers alone unchanged; no-Product
+ * pages byte-identical) plus @graph / top-level
  * array / single-object shapes, the template path, invalid JSON (printed
  * unchanged + logged), the <\/ escape on re-encoded output, and stored data never written.
  *
@@ -217,15 +218,20 @@ $d = dec( printed( enc( array( '@context' => 'https://schema.org', '@type' => 'P
 ok( $d === array( '@context' => 'https://schema.org', '@type' => 'Service', 'name' => 'Repair', 'brand' => 'Acme', 'description' => 'D', 'serviceType' => 'Repair' ),
 	'single object, name/brand/description only → Service (no @id, no LocalBusiness → no provider)' );
 
-section( 'spec 4: Product with offers is unchanged' );
-foreach ( array(
-	'offers only'               => array( '@type' => 'Product', '@id' => '#product', 'name' => 'P', 'offers' => array( '@type' => 'Offer', 'price' => '10' ) ),
-	'offers + unrated reviews'  => array( '@type' => 'Product', 'name' => 'P', 'offers' => array( '@type' => 'Offer' ), 'review' => array( review( '5' ) ) ),
-	'aggregateRating + reviews' => array( '@type' => 'Product', 'name' => 'P', 'aggregateRating' => array( 'ratingValue' => '4' ), 'review' => array( review( '5' ) ) ),
-) as $label => $node ) {
-	$raw = json_encode( $node, JSON_PRETTY_PRINT );
-	ok( printed( $raw ) === legacy_print( $raw ), "$label → byte-identical" );
-}
+section( 'spec 4: offers block only Rule 2; Rule 1 still runs with offers' );
+$raw = json_encode( array( '@type' => 'Product', '@id' => '#product', 'name' => 'P', 'offers' => array( '@type' => 'Offer', 'price' => '10' ) ), JSON_PRETTY_PRINT );
+ok( printed( $raw ) === legacy_print( $raw ), 'offers only (no reviews) → byte-identical, NOT converted to Service' );
+$offer = array( '@type' => 'Offer', 'price' => '499.00', 'priceCurrency' => 'USD' );
+$d = dec( printed( enc( array( '@type' => 'Product', '@id' => 'https://example.com/s/#product', 'name' => 'P', 'offers' => $offer,
+	'review' => array( review( '5' ), review( '4' ), review( '5' ) ) ) ) ) );
+ok( $d['@type'] === 'Product' && $d['@id'] === 'https://example.com/s/#product', 'offers + 3 reviews: stays a Product' );
+ok( $d['offers'] === $offer, 'offers kept verbatim' );
+ok( $d['aggregateRating'] === array( '@type' => 'AggregateRating', 'ratingValue' => 4.7, 'reviewCount' => 3, 'bestRating' => 5 ), 'offers + reviews 5/4/5: aggregateRating 4.7 / 3 / 5 added' );
+ok( $d['review'][0]['reviewRating']['ratingValue'] === 5 && $d['review'][1]['reviewRating']['ratingValue'] === 4, 'offers + reviews: ratings cast to numbers' );
+$raw = json_encode( array( '@type' => 'Product', 'name' => 'P', 'offers' => $offer, 'aggregateRating' => array( 'ratingValue' => '4' ), 'review' => array( review( '5' ) ) ), JSON_PRETTY_PRINT );
+ok( printed( $raw ) === legacy_print( $raw ), 'existing aggregateRating (with offers + reviews) → byte-identical' );
+$raw = json_encode( array( '@type' => 'Product', 'name' => 'P', 'aggregateRating' => array( 'ratingValue' => '4' ), 'review' => array( review( '5' ) ) ), JSON_PRETTY_PRINT );
+ok( printed( $raw ) === legacy_print( $raw ), 'existing aggregateRating (no offers) → byte-identical' );
 
 section( 'spec 5: pages with no Product node print byte-identical output' );
 $cases = array(

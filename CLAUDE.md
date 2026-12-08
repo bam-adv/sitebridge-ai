@@ -42,10 +42,11 @@ Namespaces: `SITEBRIDGE_NS` / `SITEBRIDGE_SCHEMA_NS` (both `bam/*`).
   `_bam_schema_jsonld` or the rendered template — just before the `<script class="sitebridge-schema">`).
   Output only: stored meta/options and REST payloads are never touched. Looks at the top-level
   object, top-level array elements and their `@graph` members (not deeper — a Product nested in
-  an ItemList is left alone). A Product with `offers` or `aggregateRating` is untouched. With a
-  non-empty `review` (array or single object): ratings cast to numbers and an `aggregateRating`
+  an ItemList is left alone). A Product with `aggregateRating` is untouched. With a non-empty
+  `review` (array or single object) — **offers or not**, since Google's "Multiple reviews without
+  aggregateRating" fires either way: ratings cast to numbers and an `aggregateRating`
   appended (mean to 1 decimal / count of rated reviews / `bestRating` 5) — skipped when a review
-  declares a non-5 `bestRating`. With none of the three and `@type` exactly `Product`: replaced
+  declares a non-5 `bestRating`. With none of the three (`offers` blocks only this rule) and `@type` exactly `Product`: replaced
   by a Service (`#product`→`#service`, name/url/brand/description/image kept, `serviceType` =
   name, `provider` = first node whose type is in `SITEBRIDGE_SCHEMA_PROVIDER_TYPES` — filter
   `sitebridge_schema_provider_types` — everything else dropped). **No change → the original string
@@ -328,9 +329,9 @@ host NOT matched — and the chains report incl. fixing via re-import), absolute
 `flattened_through`), and regressions (invalid regex, in-place update, regex sources never
 flatten).
 
-`php tests/schema-normalize-acceptance.php` — 43 assertions over the v1.24 schema normalizer,
+`php tests/schema-normalize-acceptance.php` — 47 assertions over the v1.24 schema normalizer,
 driving the real `wp_head` printer against stubbed meta/options: the five spec tests (3×"5" →
-5.0/3/5 with numeric ratings; 5/4/5 → 4.7; bare Product → Service; offers unchanged; no-Product
+5.0/3/5 with numeric ratings; 5/4/5 → 4.7; bare Product → Service; offers + reviews gets aggregateRating, offers alone unchanged; no-Product
 pages byte-identical to the v1.23 printer), `@graph` / top-level array / single-object shapes,
 the template path, rule-1 edges (10-point scale, unrated, single Review object), invalid JSON
 printed unchanged + logged, and zero meta/option writes.

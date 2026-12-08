@@ -384,8 +384,9 @@ function sitebridge_schema_print_head() {
  * array, and each element of any of those nodes' @graph. A node is a Product
  * when its @type is "Product" or an array containing "Product".
  *
- *  - offers or aggregateRating present (non-empty) → left alone entirely.
- *  - review non-empty, no aggregateRating → every reviewRating.ratingValue and
+ *  - aggregateRating present (non-empty) → left alone entirely.
+ *  - review non-empty, no aggregateRating (offers or not — Google's "Multiple
+ *    reviews without aggregateRating" fires either way) → every reviewRating.ratingValue and
  *    .bestRating cast to a number; aggregateRating appended: ratingValue = mean
  *    rounded to 1 decimal, reviewCount = reviews averaged, bestRating = 5.
  *    Skipped (casts still applied) when no review has a numeric rating, or a
@@ -442,14 +443,14 @@ function sitebridge_schema_normalize( $jsonld, $post_id = 0 ) {
 		if ( ! in_array( 'Product', $types, true ) ) {
 			continue;
 		}
-		if ( sitebridge_schema_has( $node, 'offers' ) || sitebridge_schema_has( $node, 'aggregateRating' ) ) {
-			continue;
+		if ( sitebridge_schema_has( $node, 'aggregateRating' ) ) {
+			continue; // the only thing that skips Rule 1
 		}
 		if ( sitebridge_schema_has( $node, 'review' ) ) {
-			$changed = sitebridge_schema_add_aggregate( $node ) || $changed;
+			$changed = sitebridge_schema_add_aggregate( $node ) || $changed; // Rule 1, offers or not
 			continue;
 		}
-		if ( $types === array( 'Product' ) ) {
+		if ( ! sitebridge_schema_has( $node, 'offers' ) && $types === array( 'Product' ) ) { // offers blocks Rule 2 only
 			$replace[ spl_object_id( $node ) ] = sitebridge_schema_product_to_service( $node, $provider_id );
 			$changed = true;
 		}
