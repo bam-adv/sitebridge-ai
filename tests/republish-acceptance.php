@@ -422,12 +422,12 @@ if ( $scenario === 'no-dp' ) {
 }
 
 // =============================================================== main =======
-// Seed: the live post (LA site, so 14:22:09 local = 21:22:09 GMT in March/PDT)
+// Seed: the live post (Pacific-time site, so 14:22:09 local = 21:22:09 GMT in March/PDT)
 // and its staging draft carrying new content + Yoast meta.
 sb_add_post( array(
-	'ID' => 3571, 'post_type' => 'post', 'post_status' => 'publish',
+	'ID' => 9001, 'post_type' => 'post', 'post_status' => 'publish',
 	'post_title' => 'Old Title', 'post_content' => '<p>old body</p>',
-	'post_name' => 'what-is-the-life-expectancy-of-a-water-softeners',
+	'post_name' => 'sample-post',
 	'post_date' => '2025-03-11 14:22:09', 'post_date_gmt' => '2025-03-11 21:22:09',
 	'post_modified' => '2025-03-11 14:22:09', 'post_modified_gmt' => '2025-03-11 21:22:09',
 ) );
@@ -446,8 +446,8 @@ update_post_meta( 4489, '_yoast_wpseo_metadesc', 'New meta description.' );
 // Live post has real terms; the fresh staging draft carries only the
 // auto-assigned default category (what wp_insert_post gives a new post).
 $GLOBALS['sb_options']['default_category'] = 1;
-wp_set_object_terms( 3571, array( 5, 7 ), 'category' );
-wp_set_object_terms( 3571, array( 9 ), 'post_tag' );
+wp_set_object_terms( 9001, array( 5, 7 ), 'category' );
+wp_set_object_terms( 9001, array( 9 ), 'post_tag' );
 wp_set_object_terms( 4489, array( 1 ), 'category' );
 
 $future_local = new DateTimeImmutable( '+7 days 09:00', wp_timezone() );
@@ -470,54 +470,54 @@ ok( wp_next_scheduled( 'publish_future_post', array( 8000 ) ) === false, 'and no
 sb_delete_post( 8000 );
 
 section( 'preflight validation (nothing may be written on failure)' );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 3571, 'publish_at' => $publish_at, 'delete_copy_after' => false ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 9001, 'publish_at' => $publish_at, 'delete_copy_after' => false ) ) );
 ok( err_code( $r ) === 'unsupported_option', 'delete_copy_after:false is refused (DP always deletes the copy)' );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 3571, 'target_id' => 3571, 'publish_at' => $publish_at ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 9001, 'target_id' => 9001, 'publish_at' => $publish_at ) ) );
 ok( err_code( $r ) === 'same_post', 'draft_id == target_id refused' );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 9999, 'target_id' => 3571, 'publish_at' => $publish_at ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 9999, 'target_id' => 9001, 'publish_at' => $publish_at ) ) );
 ok( err_code( $r ) === 'draft_not_found', 'missing draft → draft_not_found' );
 $r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 9999, 'publish_at' => $publish_at ) ) );
 ok( err_code( $r ) === 'target_not_found', 'missing target → target_not_found' );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 3571, 'target_id' => 4489, 'publish_at' => $publish_at ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 9001, 'target_id' => 4489, 'publish_at' => $publish_at ) ) );
 ok( err_code( $r ) === 'target_not_published', 'draft as target → target_not_published' );
 sb_add_post( array( 'ID' => 77, 'post_type' => 'page', 'post_status' => 'draft', 'post_title' => 'x', 'post_content' => '', 'post_name' => 'x', 'post_date' => gmdate( 'Y-m-d H:i:s' ), 'post_date_gmt' => '0000-00-00 00:00:00', 'post_modified' => '', 'post_modified_gmt' => '' ) );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 77, 'target_id' => 3571, 'publish_at' => $publish_at ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 77, 'target_id' => 9001, 'publish_at' => $publish_at ) ) );
 ok( err_code( $r ) === 'post_type_mismatch', 'page draft vs post target → post_type_mismatch' );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 3571, 'publish_at' => $publish_at, 'timezone' => 'Mars/Olympus' ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 9001, 'publish_at' => $publish_at, 'timezone' => 'Mars/Olympus' ) ) );
 ok( err_code( $r ) === 'bad_timezone', 'bad IANA name → bad_timezone' );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 3571, 'publish_at' => 'not a datetime' ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 9001, 'publish_at' => 'not a datetime' ) ) );
 ok( err_code( $r ) === 'bad_datetime', 'unparseable publish_at → bad_datetime' );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 3571, 'publish_at' => '2020-01-01T00:00:00' ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 9001, 'publish_at' => '2020-01-01T00:00:00' ) ) );
 ok( err_code( $r ) === 'publish_at_past', 'past publish_at → publish_at_past' );
 ok( get_post( 4489 )->post_status === 'draft', 'draft untouched by all failed preflights' );
 ok( get_post_meta( 4489, '_dp_original', true ) === '', 'no DP meta staged by failed preflights' );
 
 section( 'happy path: schedule' );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 3571, 'publish_at' => $publish_at ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 9001, 'publish_at' => $publish_at ) ) );
 ok( ! is_wp_error( $r ) && $r['scheduled'] === true, 'schedules' );
 ok( $r['copy_status'] === 'future', 'copy is status future' );
 ok( $r['dp_original_set'] === true, '_dp_original verified in the response' );
 ok( $r['preserve_publish_date'] === true, 'preserve_publish_date defaults true' );
 ok( $r['original_post_date'] === '2025-03-11T14:22:09', 'original publish date captured in response' );
-ok( $r['target_url'] === 'https://example.com/blog/what-is-the-life-expectancy-of-a-water-softeners/', 'target_url is the live permalink' );
+ok( $r['target_url'] === 'https://example.com/blog/sample-post/', 'target_url is the live permalink' );
 $expected_utc = $future_local->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'Y-m-d\TH:i:s' ) . 'Z';
 ok( $r['publish_at_utc'] === $expected_utc, "site-time publish_at converted to UTC ($expected_utc)" );
 ok( $r['cron_event_utc'] === $expected_utc, 'publish_future_post cron event confirmed at that time' );
 ok( get_post( 4489 )->post_status === 'future', 'copy is `future` in the store, not just in the response' );
 ok( get_post( 4489 )->post_date_gmt === $future_local->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'Y-m-d H:i:s' ), 'copy post_date_gmt is the REQUESTED time — edit_date kept core from clearing the floating draft date (v1.19.1 regression)' );
 ok( (int) get_post_meta( 4489, '_dp_is_rewrite_republish_copy', true ) === 1, 'copy marked _dp_is_rewrite_republish_copy' );
-ok( (int) get_post_meta( 4489, '_dp_original', true ) === 3571, 'copy linked via _dp_original' );
+ok( (int) get_post_meta( 4489, '_dp_original', true ) === 9001, 'copy linked via _dp_original' );
 ok( get_post_meta( 4489, '_dp_creation_date_gmt', true ) !== '', 'copy carries _dp_creation_date_gmt' );
-ok( (int) get_post_meta( 3571, '_dp_has_rewrite_republish_copy', true ) === 4489, 'original points at the copy (_dp_has_rewrite_republish_copy)' );
+ok( (int) get_post_meta( 9001, '_dp_has_rewrite_republish_copy', true ) === 4489, 'original points at the copy (_dp_has_rewrite_republish_copy)' );
 ok( get_post_meta( 4489, '_sitebridge_restore_post_date_gmt', true ) === '2025-03-11 21:22:09', 'restore stash holds the original GMT date' );
 ok( $r['taxonomies_mirrored'] === array( 'category', 'post_tag' ), 'target terms mirrored onto the term-less draft (DP\'s merge would wipe them otherwise)' );
 ok( wp_get_object_terms( 4489, 'category' ) === array( 5, 7 ) && wp_get_object_terms( 4489, 'post_tag' ) === array( 9 ), 'draft now carries the live post\'s categories + tags' );
-$t = get_post( 3571 );
+$t = get_post( 9001 );
 ok( $t->post_status === 'publish' && $t->post_content === '<p>old body</p>' && $t->post_date === '2025-03-11 14:22:09', 'original is untouched at schedule time (stays live with OLD content)' );
 
 section( 'conflicts while scheduled' );
 sb_add_post( array( 'ID' => 5000, 'post_type' => 'post', 'post_status' => 'draft', 'post_title' => 'other', 'post_content' => '', 'post_name' => 'other', 'post_date' => gmdate( 'Y-m-d H:i:s' ), 'post_date_gmt' => '0000-00-00 00:00:00', 'post_modified' => '', 'post_modified_gmt' => '' ) );
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 5000, 'target_id' => 3571, 'publish_at' => $publish_at ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 5000, 'target_id' => 9001, 'publish_at' => $publish_at ) ) );
 ok( err_code( $r ) === 'target_has_pending_copy', 'second draft against same target → target_has_pending_copy' );
 sb_add_post( array( 'ID' => 6000, 'post_type' => 'post', 'post_status' => 'publish', 'post_title' => 'other live', 'post_content' => '', 'post_name' => 'other-live', 'post_date' => '2024-01-01 00:00:00', 'post_date_gmt' => '2024-01-01 08:00:00', 'post_modified' => '', 'post_modified_gmt' => '' ) );
 $r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 6000, 'publish_at' => $publish_at ) ) );
@@ -525,7 +525,7 @@ ok( err_code( $r ) === 'draft_linked_elsewhere', 'scheduled copy against a diffe
 
 section( 'reschedule (same copy, same target, new time)' );
 $later    = $future_local->modify( '+1 day' );
-$r        = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 3571, 'publish_at' => $later->format( 'Y-m-d\TH:i:s' ) ) ) );
+$r        = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 4489, 'target_id' => 9001, 'publish_at' => $later->format( 'Y-m-d\TH:i:s' ) ) ) );
 ok( ! is_wp_error( $r ) && $r['rescheduled'] === true, 'rescheduling an already-scheduled sitebridge copy works in one call' );
 $new_utc = $later->setTimezone( new DateTimeZone( 'UTC' ) )->format( 'Y-m-d\TH:i:s' ) . 'Z';
 ok( $r['publish_at_utc'] === $new_utc && $r['cron_event_utc'] === $new_utc, 'cron event moved to the new time (single event)' );
@@ -536,7 +536,7 @@ ok( $events === 1, 'exactly one publish_future_post event for the copy' );
 section( 'list while queued' );
 $l = sitebridge_list_republishes_rest( req( array() ) );
 ok( $l['count'] === 1 && $l['scheduled'][0]['draft_id'] === 4489, 'list shows the queued copy' );
-ok( $l['scheduled'][0]['target_id'] === 3571 && $l['scheduled'][0]['target_url'] === 'https://example.com/blog/what-is-the-life-expectancy-of-a-water-softeners/', 'with target id + URL' );
+ok( $l['scheduled'][0]['target_id'] === 9001 && $l['scheduled'][0]['target_url'] === 'https://example.com/blog/sample-post/', 'with target id + URL' );
 ok( $l['scheduled'][0]['copy_status'] === 'future' && $l['scheduled'][0]['past_due'] === false, 'status future, not past due' );
 ok( $l['scheduled'][0]['staged_by_sitebridge'] === true && $l['scheduled'][0]['preserve_publish_date'] === true, 'flags carried' );
 
@@ -550,22 +550,22 @@ foreach ( $GLOBALS['sb_cron'] as &$ev ) { if ( $ev['hook'] === 'publish_future_p
 unset( $ev );
 sb_run_due_cron();
 
-$t = get_post( 3571 );
+$t = get_post( 9001 );
 ok( $t !== null && get_post( 4489 ) === null, 'copy deleted, original still exists (same post ID)' );
 ok( $t->post_title === 'New Title' && $t->post_content === '<p>new body</p>', 'original carries the NEW content' );
-ok( $t->post_name === 'what-is-the-life-expectancy-of-a-water-softeners', 'slug/permalink unchanged' );
+ok( $t->post_name === 'sample-post', 'slug/permalink unchanged' );
 ok( $t->post_status === 'publish', 'original is published' );
 ok( $t->post_date === '2025-03-11 14:22:09' && $t->post_date_gmt === '2025-03-11 21:22:09', 'publish date RESTORED (datePublished did not move)' );
 ok( $t->post_date_gmt !== $scheduled_date_gmt, 'i.e. the copy\'s scheduled date did not stick' );
 ok( $t->post_modified_gmt >= gmdate( 'Y-m-d H:i:s', time() - 60 ), 'modified date is merge time (dateModified moved)' );
-ok( get_post_meta( 3571, '_yoast_wpseo_title', true ) === 'New SEO Title' && get_post_meta( 3571, '_yoast_wpseo_metadesc', true ) === 'New meta description.', 'Yoast meta landed on the original' );
-ok( wp_get_object_terms( 3571, 'category' ) === array( 5, 7 ) && wp_get_object_terms( 3571, 'post_tag' ) === array( 9 ), 'categories + tags survived the merge (round-tripped through the copy)' );
-ok( get_post_meta( 3571, '_dp_has_rewrite_republish_copy', true ) === '', 'copy pointer cleared on the original' );
+ok( get_post_meta( 9001, '_yoast_wpseo_title', true ) === 'New SEO Title' && get_post_meta( 9001, '_yoast_wpseo_metadesc', true ) === 'New meta description.', 'Yoast meta landed on the original' );
+ok( wp_get_object_terms( 9001, 'category' ) === array( 5, 7 ) && wp_get_object_terms( 9001, 'post_tag' ) === array( 9 ), 'categories + tags survived the merge (round-tripped through the copy)' );
+ok( get_post_meta( 9001, '_dp_has_rewrite_republish_copy', true ) === '', 'copy pointer cleared on the original' );
 $log = get_option( 'sitebridge_republish_log' );
 $merged = array_values( array_filter( (array) $log, function ( $e ) { return $e['event'] === 'merged'; } ) );
-ok( count( $merged ) === 1 && $merged[0]['draft_id'] === 4489 && $merged[0]['target_id'] === 3571, 'one merged log entry' );
+ok( count( $merged ) === 1 && $merged[0]['draft_id'] === 4489 && $merged[0]['target_id'] === 9001, 'one merged log entry' );
 ok( $merged[0]['publish_date_preserved'] === true, 'log confirms the date was preserved' );
-ok( $merged[0]['url'] === 'https://example.com/blog/what-is-the-life-expectancy-of-a-water-softeners/', 'log carries the live URL' );
+ok( $merged[0]['url'] === 'https://example.com/blog/sample-post/', 'log carries the live URL' );
 ok( array_key_exists( 'cache_purge_fired', $merged[0] ), 'log records the cache purge attempt' );
 
 section( 'opt-in re-dating: preserve_publish_date false (+ copy_yoast_meta false)' );
@@ -626,13 +626,13 @@ section( 'hardening: a copy that does not land in `future` is rolled back' );
 // during the scheduling write. The endpoint must fail loudly, stage nothing,
 // and leave no live duplicate URL behind — never report scheduled:true.
 $GLOBALS['sb_force_demote'] = true;
-$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 5000, 'target_id' => 3571, 'publish_at' => $publish_at ) ) );
+$r = sitebridge_schedule_republish_rest( req( array( 'draft_id' => 5000, 'target_id' => 9001, 'publish_at' => $publish_at ) ) );
 $GLOBALS['sb_force_demote'] = false;
 ok( err_code( $r ) === 'schedule_not_future', 'demoted copy → schedule_not_future, not scheduled:true' );
 ok( is_wp_error( $r ) && $r->data['status'] === 500, 'and a 500' );
 ok( get_post( 5000 )->post_status === 'draft', 'copy rolled back to draft (no live duplicate URL)' );
 ok( wp_next_scheduled( 'publish_future_post', array( 5000 ) ) === false, 'no cron event left behind' );
-ok( get_post_meta( 5000, '_dp_original', true ) === '' && get_post_meta( 3571, '_dp_has_rewrite_republish_copy', true ) === '', 'no DP meta staged on either post' );
+ok( get_post_meta( 5000, '_dp_original', true ) === '' && get_post_meta( 9001, '_dp_has_rewrite_republish_copy', true ) === '', 'no DP meta staged on either post' );
 $l = sitebridge_list_republishes_rest( req( array() ) );
 ok( $l['count'] === 0, 'nothing queued after the rollback' );
 
