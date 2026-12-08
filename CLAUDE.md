@@ -1,6 +1,6 @@
 # SiteBridge AI — repo notes for Claude
 
-Single-file WordPress plugin (`sitebridge-ai.php`, **v1.23.0**) that bridges AI tooling to any
+Single-file WordPress plugin (`sitebridge-ai.php`, **v1.24.0**) that bridges AI tooling to any
 WordPress site over REST. Scope: **JSON-LD schema**, **desktop ACF navigation**, **managed
 redirects**, **byte-exact content search/replace**, **Yoast meta (canonical/robots +
 title/description/focus keyword)**, **cache purging**, **safe ACF page-level (meta-box) field
@@ -33,10 +33,25 @@ coordinated connector release. The connector's tool docs reference this plugin i
 (`v1.4+` / `v1.5+` / `v1.9.0+`) — all the same lineage; normalize those in the connector repo when
 you next touch tool descriptions, not here.
 
-## REST surface (v1.23.0)
+## REST surface (v1.24.0)
 
 Namespaces: `SITEBRIDGE_NS` / `SITEBRIDGE_SCHEMA_NS` (both `bam/*`).
 - **Schema**: `…/template/(post_type)` per-post-type JSON-LD templates + per-post schema.
+  **v1.24 — render-time normalizer** (`sitebridge_schema_normalize()`, called from the
+  `wp_head` printer `sitebridge_schema_print_head()` on the final string — per-post
+  `_bam_schema_jsonld` or the rendered template — just before the `<script class="sitebridge-schema">`).
+  Output only: stored meta/options and REST payloads are never touched. Looks at the top-level
+  object, top-level array elements and their `@graph` members (not deeper — a Product nested in
+  an ItemList is left alone). A Product with `offers` or `aggregateRating` is untouched. With a
+  non-empty `review` (array or single object): ratings cast to numbers and an `aggregateRating`
+  appended (mean to 1 decimal / count of rated reviews / `bestRating` 5) — skipped when a review
+  declares a non-5 `bestRating`. With none of the three and `@type` exactly `Product`: replaced
+  by a Service (`#product`→`#service`, name/url/brand/description/image kept, `serviceType` =
+  name, `provider` = first node whose type is in `SITEBRIDGE_SCHEMA_PROVIDER_TYPES` — filter
+  `sitebridge_schema_provider_types` — everything else dropped). **No change → the original string
+  is returned byte-for-byte** (no re-encode); a change re-encodes compact with
+  `JSON_PRESERVE_ZERO_FRACTION` (so `5.0` stays `5.0`). Invalid JSON prints unchanged and is
+  `error_log`ged. Kill switch: `SITEBRIDGE_SCHEMA_NORMALIZE` false in wp-config.
 - **Nav**: `/nav`, `/nav/add-link`, `/nav/remove-link`, `/nav/replace-link`, `/nav/remove-item` —
   edits the desktop ACF nav option `main_nav_settings_version_2`. (`main_nav_version` is only READ,
   by `GET /nav` — no writer bumps it, and never has. If the theme ever keys a nav cache off that
@@ -312,6 +327,13 @@ host NOT matched — and the chains report incl. fixing via re-import), absolute
 `dry_run` on both writers (zero option writes), the delete warning (`inbound` vs
 `flattened_through`), and regressions (invalid regex, in-place update, regex sources never
 flatten).
+
+`php tests/schema-normalize-acceptance.php` — 43 assertions over the v1.24 schema normalizer,
+driving the real `wp_head` printer against stubbed meta/options: the five spec tests (3×"5" →
+5.0/3/5 with numeric ratings; 5/4/5 → 4.7; bare Product → Service; offers unchanged; no-Product
+pages byte-identical to the v1.23 printer), `@graph` / top-level array / single-object shapes,
+the template path, rule-1 edges (10-point scale, unrated, single Review object), invalid JSON
+printed unchanged + logged, and zero meta/option writes.
 
 `php tests/purge-acceptance.php` — the purge route's NitroPack branch, one subprocess per
 `function_exists()`/`defined()` state (present/connected, disconnected, API-throws, legacy
