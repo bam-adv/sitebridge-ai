@@ -1,6 +1,6 @@
 # SiteBridge AI — repo notes for Claude
 
-Single-file WordPress plugin (`sitebridge-ai.php`, **v1.24.0**) that bridges AI tooling to any
+Single-file WordPress plugin (`sitebridge-ai.php`, **v1.24.1**) that bridges AI tooling to any
 WordPress site over REST. Scope: **JSON-LD schema**, **desktop ACF navigation**, **managed
 redirects**, **byte-exact content search/replace**, **Yoast meta (canonical/robots +
 title/description/focus keyword)**, **cache purging**, **safe ACF page-level (meta-box) field
@@ -33,7 +33,7 @@ coordinated connector release. The connector's tool docs reference this plugin i
 (`v1.4+` / `v1.5+` / `v1.9.0+`) — all the same lineage; normalize those in the connector repo when
 you next touch tool descriptions, not here.
 
-## REST surface (v1.24.0)
+## REST surface (v1.24.1)
 
 Namespaces: `SITEBRIDGE_NS` / `SITEBRIDGE_SCHEMA_NS` (both `bam/*`).
 - **Schema**: `…/template/(post_type)` per-post-type JSON-LD templates + per-post schema.
@@ -53,6 +53,24 @@ Namespaces: `SITEBRIDGE_NS` / `SITEBRIDGE_SCHEMA_NS` (both `bam/*`).
   is returned byte-for-byte** (no re-encode); a change re-encodes compact with
   `JSON_PRESERVE_ZERO_FRACTION` (so `5.0` stays `5.0`). Invalid JSON prints unchanged and is
   `error_log`ged. Kill switch: `SITEBRIDGE_SCHEMA_NORMALIZE` false in wp-config.
+  **v1.24.1 — Rule 2 (Product → Service) is a per-site setting**; Rule 1 stays always on. Option
+  `sitebridge_schema_product_to_service` (`'1'`/`'0'`; missing = off), checkbox on **SiteBridge AI →
+  Settings** (new submenu; the top-level page is still Redirects), filter
+  `sitebridge_schema_product_to_service` (code wins over the stored value). **New installs: off.**
+  **Upgrades from ≤1.24.0: migrated on, once**, recorded under `sitebridge_migrations`
+  [`1.24.1-schema-product-to-service`] = `{ran_at, plugin_version, context, kept_existing,
+  product_to_service}`. ≤1.24.0 stored no version marker, so the upgrade is recognised by order: an
+  update never fires the activation hook, so the first `init` with the record missing is an upgrade
+  (`context:"upgrade"` → on); a fresh activation records first (`fresh_install` → off) — unless the
+  site has a footprint of earlier use (`bam_redirects`, `sitebridge_republish_log`, a
+  `bam_schema_template_*` option or `_bam_schema_jsonld` meta), i.e. it was updated while deactivated
+  (`upgrade_on_activation` → on). An already-present value is never overwritten. A copy dropped in
+  without activation (no hook) is treated as an upgrade (on) — the conservative side.
+  **`bam/v1/settings`** (`manage_options`): `GET` → `{plugin_version, settings{}, effective{},
+  overridden_by_filter{}, migrations{}}` (`effective.schema_normalize` reflects the wp-config kill
+  switch); `POST {schema_product_to_service: bool}` (true/false/1/0/"on"/"off"…; anything else 400
+  `invalid_setting`, no known key 400 `no_settings`, nothing written on error) → same payload +
+  `saved`, `changed[]`. The admin screen and the route share `sitebridge_settings_save()`.
 - **Nav**: `/nav`, `/nav/add-link`, `/nav/remove-link`, `/nav/replace-link`, `/nav/remove-item` —
   edits the desktop ACF nav option `main_nav_settings_version_2`. (`main_nav_version` is only READ,
   by `GET /nav` — no writer bumps it, and never has. If the theme ever keys a nav cache off that
@@ -201,7 +219,7 @@ Namespaces: `SITEBRIDGE_NS` / `SITEBRIDGE_SCHEMA_NS` (both `bam/*`).
   (`has_block()`), by key/title/blocks with NO values — those live in block JSON. No allowlist,
   no post-type assumptions: which fields matter is the caller's judgment. Read-only by
   construction (no option/transient/meta writes).
-  **v1.22.1** — the Escondido canary read every hero field as `null`: the theme's Hero Banner
+  **v1.22.1** — the canary site read every hero field as `null`: the theme's Hero Banner
   group is a **seamless clone** inside "Pages"/"Problems", and `acf_get_fields(group)` returns
   clone sub-fields with COMPOSITE keys (`field_<clone>_field_<sub>`), which `get_field()` by key
   can't resolve outside ACF's clone-loading context (the same fact the write route refuses to
@@ -273,7 +291,7 @@ Namespaces: `SITEBRIDGE_NS` / `SITEBRIDGE_SCHEMA_NS` (both `bam/*`).
   `post_date_gmt 0000-00-00` — "Drafts shouldn't be assigned a date unless explicitly done so by
   the user"), substitutes "now", and then demotes `future`→`publish` immediately — the copy went
   publicly live at its own URL with no cron event and invisible to the list route (the v1.19.0
-  live-acceptance failure on culliganla.com, 2026-09-08). Hardening: after the scheduling write
+  live-acceptance failure on a production site, 2026-09-08). Hardening: after the scheduling write
   the endpoint verifies the copy actually landed in `future`; anything else (any plugin's save
   hook can demote) is rolled back to `draft`, cron cleared, and returned as `schedule_not_future`
   (500) **before** any DP/staging meta is written — `scheduled:true` now guarantees a live
@@ -329,12 +347,16 @@ host NOT matched — and the chains report incl. fixing via re-import), absolute
 `flattened_through`), and regressions (invalid regex, in-place update, regex sources never
 flatten).
 
-`php tests/schema-normalize-acceptance.php` — 47 assertions over the v1.24 schema normalizer,
+`php tests/schema-normalize-acceptance.php` — 84 assertions over the v1.24 schema normalizer,
 driving the real `wp_head` printer against stubbed meta/options: the five spec tests (3×"5" →
 5.0/3/5 with numeric ratings; 5/4/5 → 4.7; bare Product → Service; offers + reviews gets aggregateRating, offers alone unchanged; no-Product
 pages byte-identical to the v1.23 printer), `@graph` / top-level array / single-object shapes,
 the template path, rule-1 edges (10-point scale, unrated, single Review object), invalid JSON
-printed unchanged + logged, and zero meta/option writes.
+printed unchanged + logged, and zero meta/option writes. (v1.24.1) Rule 2 as a setting: fresh install off (Product unchanged),
+upgrade migrated on once and recorded (Service), activation footprint detection, turning it off
+restores Product output byte-identically, `bam/v1/settings` GET/POST + validation, filter
+override both ways, the settings screen — Rule 1 asserted in every state. The existing sections
+run as an upgraded install (setting on).
 
 `php tests/purge-acceptance.php` — the purge route's NitroPack branch, one subprocess per
 `function_exists()`/`defined()` state (present/connected, disconnected, API-throws, legacy
@@ -372,7 +394,7 @@ The release lookup is cached 6 hours (`sitebridge_latest_release` transient). **
 signature refusal deletes that transient, so once the operator publishes a corrected release
 the next update check re-polls GitHub fresh — the admin notice's "confirm the release .zip is
 signed, then retry" actually works. Before this, a retry kept hitting the cached (broken)
-release listing for up to 6 hours (bit culliganla.com during the 2026-09-09 v1.19.0→v1.19.1
+release listing for up to 6 hours (bit a production site during the 2026-09-09 v1.19.0→v1.19.1
 incident). No test touches the updater yet; if one ever does, cover this cache-bust.
 
 ### Signed releases (required since v1.11.0)

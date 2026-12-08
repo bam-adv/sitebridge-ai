@@ -4,7 +4,7 @@
  * Plugin URI:  https://github.com/bam-adv/sitebridge-ai
  * Update URI:  https://github.com/bam-adv/sitebridge-ai
  * Description: Bridges AI tooling (the wp-mcp-hosted connector) to any WordPress site — JSON-LD schema, desktop ACF navigation, and managed redirects, all over REST. Self-updates from GitHub releases.
- * Version:     1.24.0
+ * Version:     1.24.1
  * Author:      Devon Moore
  * Text Domain: sitebridge-ai
  */
@@ -27,7 +27,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  * SiteBridge-branded; only their values stay legacy.
  * ========================================================================== */
 
-define( 'SITEBRIDGE_VERSION', '1.24.0' );
+define( 'SITEBRIDGE_VERSION', '1.24.1' );
 
 // --- Self-update source: set this to your GitHub "owner/repo" ----------------
 if ( ! defined( 'SITEBRIDGE_GH_REPO' ) ) {
@@ -57,6 +57,15 @@ const SITEBRIDGE_SCHEMA_TEMPLATE_PREFIX = 'bam_schema_template_';
 // offers / review / aggregateRating) into a Service. Set to false in wp-config
 // to print stored schema verbatim, as before v1.24.
 if ( ! defined( 'SITEBRIDGE_SCHEMA_NORMALIZE' ) ) define( 'SITEBRIDGE_SCHEMA_NORMALIZE', true );
+// Rule 2 (bare Product → Service) is a per-site setting since v1.24.1; Rule 1
+// (aggregateRating from on-page reviews) stays always on. Stored as '1'/'0' in
+// this option; edited on SiteBridge AI → Settings or via bam/v1/settings;
+// overridable in code with the `sitebridge_schema_product_to_service` filter.
+// New installs default OFF; installs upgrading from ≤1.24.0 are migrated ON
+// once (recorded in SITEBRIDGE_MIGRATIONS_OPTION) so their output is unchanged.
+const SITEBRIDGE_OPT_PRODUCT_TO_SERVICE = 'sitebridge_schema_product_to_service';
+const SITEBRIDGE_MIGRATIONS_OPTION      = 'sitebridge_migrations';
+const SITEBRIDGE_MIGRATION_P2S          = '1.24.1-schema-product-to-service';
 // @type values that count as "the page's LocalBusiness" when a Product becomes
 // a Service (its @id becomes the Service's provider). Filter:
 // `sitebridge_schema_provider_types`.
@@ -205,7 +214,7 @@ function sitebridge_verify_before_download( $reply, $package, $upgrader, $hook_e
 		// Bust the 6-hour release cache: the refusal usually means the release
 		// itself is bad (missing/unsigned asset), and the operator's fix — a
 		// corrected release on GitHub — must be visible on the next check, not
-		// after the cache expires (bit culliganla.com in the v1.19.0 incident).
+		// after the cache expires (bit a production site in the v1.19.0 incident).
 		delete_transient( 'sitebridge_latest_release' );
 		return new WP_Error( 'sitebridge_bad_signature', 'SiteBridge AI update refused: ' . $why );
 	};
@@ -392,7 +401,9 @@ function sitebridge_schema_print_head() {
  *    Skipped (casts still applied) when no review has a numeric rating, or a
  *    review declares a bestRating other than 5 (a mean across scales would be
  *    a false rating).
- *  - none of offers / review / aggregateRating, @type exactly Product →
+ *  - Rule 2, only when sitebridge_schema_product_to_service_enabled() (per-site
+ *    setting, v1.24.1) — none of offers / review / aggregateRating, @type
+ *    exactly Product →
  *    Service: @id "#product" → "#service"; name, url, brand, description,
  *    image kept; serviceType = name; provider = {"@id": first LocalBusiness-
  *    type node's @id in the same document} (omitted when there is none);
@@ -434,7 +445,8 @@ function sitebridge_schema_normalize( $jsonld, $post_id = 0 ) {
 		}
 	}
 
-	$provider_id = sitebridge_schema_find_provider_id( $nodes );
+	$to_service  = sitebridge_schema_product_to_service_enabled();
+	$provider_id = $to_service ? sitebridge_schema_find_provider_id( $nodes ) : '';
 	$changed     = false;
 	$replace     = array(); // spl_object_id(old Product) => new Service node
 
@@ -450,7 +462,7 @@ function sitebridge_schema_normalize( $jsonld, $post_id = 0 ) {
 			$changed = sitebridge_schema_add_aggregate( $node ) || $changed; // Rule 1, offers or not
 			continue;
 		}
-		if ( ! sitebridge_schema_has( $node, 'offers' ) && $types === array( 'Product' ) ) { // offers blocks Rule 2 only
+		if ( $to_service && ! sitebridge_schema_has( $node, 'offers' ) && $types === array( 'Product' ) ) { // offers blocks Rule 2 only
 			$replace[ spl_object_id( $node ) ] = sitebridge_schema_product_to_service( $node, $provider_id );
 			$changed = true;
 		}
@@ -582,6 +594,226 @@ function sitebridge_schema_find_provider_id( array $nodes ) {
 		}
 	}
 	return '';
+}
+
+/* ----------------------------------------------------------------------------
+ * Rule 2 per-site setting (v1.24.1): storage, filter, one-time migration.
+ * ------------------------------------------------------------------------- */
+
+/** The site's stored value (option '1' = on). Missing → off, the new-install default. */
+function sitebridge_schema_product_to_service_stored() {
+	return (string) get_option( SITEBRIDGE_OPT_PRODUCT_TO_SERVICE, '0' ) === '1';
+}
+
+/** The value the normalizer uses: stored value, then the filter (code wins). */
+function sitebridge_schema_product_to_service_enabled() {
+	return (bool) apply_filters( 'sitebridge_schema_product_to_service', sitebridge_schema_product_to_service_stored() );
+}
+
+function sitebridge_migrations_done() {
+	$m = get_option( SITEBRIDGE_MIGRATIONS_OPTION, array() );
+	return is_array( $m ) ? $m : array();
+}
+
+function sitebridge_migration_record( $id, array $info ) {
+	$m        = sitebridge_migrations_done();
+	$m[ $id ] = array_merge( array( 'ran_at' => gmdate( 'Y-m-d\TH:i:s\Z' ), 'plugin_version' => SITEBRIDGE_VERSION ), $info );
+	update_option( SITEBRIDGE_MIGRATIONS_OPTION, $m, true );
+}
+
+/**
+ * Apply the Rule 2 migration once. $context 'upgrade' turns the setting ON
+ * (keeps ≤1.24.0 output unchanged); 'fresh_install' sets it OFF. A value that
+ * already exists (someone set it) is never overwritten — only recorded.
+ */
+function sitebridge_migrate_product_to_service( $context ) {
+	if ( isset( sitebridge_migrations_done()[ SITEBRIDGE_MIGRATION_P2S ] ) ) {
+		return false;
+	}
+	$existing = get_option( SITEBRIDGE_OPT_PRODUCT_TO_SERVICE, null );
+	if ( $existing === null ) {
+		update_option( SITEBRIDGE_OPT_PRODUCT_TO_SERVICE, $context === 'fresh_install' ? '0' : '1', true );
+	}
+	sitebridge_migration_record( SITEBRIDGE_MIGRATION_P2S, array(
+		'context'            => $context,
+		'kept_existing'      => $existing !== null,
+		'product_to_service' => sitebridge_schema_product_to_service_stored(),
+	) );
+	return true;
+}
+
+/**
+ * Upgrade path. Releases ≤1.24.0 store no version marker, so an upgrade is
+ * recognised by ORDER: an update replaces the files of an already-active
+ * plugin without firing the activation hook, so the first load of this code
+ * reaches init with the migration unrecorded → 'upgrade' (ON). A fresh
+ * activation records the migration first (activation hook below), so this
+ * branch never runs for it. Cost once recorded: one autoloaded option read.
+ */
+add_action( 'init', 'sitebridge_run_migrations', 1 );
+function sitebridge_run_migrations() {
+	sitebridge_migrate_product_to_service( 'upgrade' );
+}
+
+/**
+ * Activation. Normally a new install → OFF. But a site that ran ≤1.24.0, was
+ * deactivated, had its files replaced and was then re-activated also lands
+ * here, so any footprint of earlier use (redirects, republish log, a schema
+ * template, per-post schema) classifies it as an upgrade → ON.
+ */
+register_activation_hook( __FILE__, 'sitebridge_activate_migrations' );
+function sitebridge_activate_migrations() {
+	sitebridge_migrate_product_to_service( sitebridge_has_prior_install_footprint() ? 'upgrade_on_activation' : 'fresh_install' );
+}
+
+function sitebridge_has_prior_install_footprint() {
+	global $wpdb;
+	if ( get_option( SITEBRIDGE_REDIRECTS_OPTION, null ) !== null || get_option( 'sitebridge_republish_log', null ) !== null ) {
+		return true;
+	}
+	$tpl = $wpdb->get_var( $wpdb->prepare(
+		"SELECT 1 FROM {$wpdb->options} WHERE option_name LIKE %s LIMIT 1",
+		$wpdb->esc_like( SITEBRIDGE_SCHEMA_TEMPLATE_PREFIX ) . '%'
+	) );
+	if ( $tpl ) {
+		return true;
+	}
+	return (bool) $wpdb->get_var( $wpdb->prepare(
+		"SELECT 1 FROM {$wpdb->postmeta} WHERE meta_key = %s LIMIT 1",
+		SITEBRIDGE_SCHEMA_META_KEY
+	) );
+}
+
+/* ----------------------------------------------------------------------------
+ * Settings: one save path shared by the REST route and the admin screen.
+ * ------------------------------------------------------------------------- */
+
+/** Known settings: public key => option. */
+function sitebridge_settings_map() {
+	return array( 'schema_product_to_service' => SITEBRIDGE_OPT_PRODUCT_TO_SERVICE );
+}
+
+function sitebridge_settings_payload() {
+	$stored    = sitebridge_schema_product_to_service_stored();
+	$effective = sitebridge_schema_product_to_service_enabled();
+	return array(
+		'plugin_version'       => SITEBRIDGE_VERSION,
+		'settings'             => array( 'schema_product_to_service' => $stored ),
+		'effective'            => array(
+			'schema_product_to_service' => $effective && SITEBRIDGE_SCHEMA_NORMALIZE,
+			'schema_normalize'          => (bool) SITEBRIDGE_SCHEMA_NORMALIZE,
+		),
+		'overridden_by_filter' => array( 'schema_product_to_service' => $stored !== $effective ),
+		'migrations'           => sitebridge_migrations_done(),
+	);
+}
+
+/**
+ * Save known settings from $in. Values must be boolean-ish (true/false, 1/0,
+ * "true"/"false", "on"/"off", "yes"/"no"). Returns array( 'changed' => [keys] )
+ * or WP_Error; nothing is written unless every given value is valid.
+ */
+function sitebridge_settings_save( array $in ) {
+	$map   = sitebridge_settings_map();
+	$given = array_intersect_key( $in, $map );
+	if ( ! $given ) {
+		return new WP_Error( 'no_settings', 'Pass at least one setting: ' . implode( ', ', array_keys( $map ) ) . '.', array( 'status' => 400 ) );
+	}
+	$values = array();
+	foreach ( $given as $key => $raw ) {
+		$bool = is_bool( $raw ) ? $raw : filter_var( $raw, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE );
+		if ( $bool === null ) {
+			return new WP_Error( 'invalid_setting', sprintf( '%s must be a boolean.', $key ), array( 'status' => 400 ) );
+		}
+		$values[ $key ] = $bool;
+	}
+	$changed = array();
+	foreach ( $values as $key => $bool ) {
+		$new = $bool ? '1' : '0';
+		if ( (string) get_option( $map[ $key ], '' ) !== $new ) {
+			update_option( $map[ $key ], $new, true );
+			$changed[] = $key;
+		}
+	}
+	return array( 'changed' => $changed );
+}
+
+add_action( 'rest_api_init', function () {
+	register_rest_route( SITEBRIDGE_NS, '/settings', array(
+		array(
+			'methods'             => 'GET',
+			'callback'            => 'sitebridge_settings_rest_get',
+			'permission_callback' => function () { return current_user_can( 'manage_options' ); },
+		),
+		array(
+			'methods'             => 'POST',
+			'callback'            => 'sitebridge_settings_rest_set',
+			'permission_callback' => function () { return current_user_can( 'manage_options' ); },
+			'args'                => array(
+				'schema_product_to_service' => array( 'required' => false ),
+			),
+		),
+	) );
+} );
+
+function sitebridge_settings_rest_get( $req ) {
+	return sitebridge_settings_payload();
+}
+
+function sitebridge_settings_rest_set( $req ) {
+	$in = array();
+	foreach ( array_keys( sitebridge_settings_map() ) as $key ) {
+		$v = $req->get_param( $key );
+		if ( $v !== null ) {
+			$in[ $key ] = $v;
+		}
+	}
+	$res = sitebridge_settings_save( $in );
+	if ( is_wp_error( $res ) ) {
+		return $res;
+	}
+	return array_merge( array( 'saved' => true, 'changed' => $res['changed'] ), sitebridge_settings_payload() );
+}
+
+function sitebridge_admin_settings_page() {
+	if ( ! current_user_can( 'manage_options' ) ) {
+		return;
+	}
+	$notice = '';
+	if ( isset( $_POST['sitebridge_settings_action'] ) && check_admin_referer( 'sitebridge_settings' ) ) {
+		$res    = sitebridge_settings_save( array( 'schema_product_to_service' => ! empty( $_POST['schema_product_to_service'] ) ) );
+		$notice = is_wp_error( $res ) ? $res->get_error_message() : 'Settings saved.';
+	}
+	$p = sitebridge_settings_payload();
+	?>
+	<div class="wrap">
+		<h1>SiteBridge AI — Settings</h1>
+		<?php if ( $notice ) : ?>
+			<div class="notice notice-success is-dismissible"><p><?php echo esc_html( $notice ); ?></p></div>
+		<?php endif; ?>
+		<form method="post">
+			<?php wp_nonce_field( 'sitebridge_settings' ); ?>
+			<input type="hidden" name="sitebridge_settings_action" value="save" />
+			<table class="form-table" role="presentation">
+				<tr>
+					<th scope="row">Schema output</th>
+					<td>
+						<label><input type="checkbox" name="schema_product_to_service" id="sb_product_to_service" value="1"<?php echo $p['settings']['schema_product_to_service'] ? ' checked="checked"' : ''; ?> />
+						Print a Product with no offers, reviews or rating as a Service, with this site's LocalBusiness as provider.</label>
+						<p class="description">Changes the printed JSON-LD only; stored schema is never edited. An aggregateRating is always added from on-page reviews, whatever this is set to.</p>
+						<?php if ( $p['overridden_by_filter']['schema_product_to_service'] ) : ?>
+							<p class="description"><strong>Overridden in code:</strong> the <code>sitebridge_schema_product_to_service</code> filter currently forces this <?php echo $p['effective']['schema_product_to_service'] ? 'ON' : 'OFF'; ?>.</p>
+						<?php endif; ?>
+						<?php if ( ! SITEBRIDGE_SCHEMA_NORMALIZE ) : ?>
+							<p class="description"><strong>Inactive:</strong> <code>SITEBRIDGE_SCHEMA_NORMALIZE</code> is false in wp-config, so schema is printed verbatim.</p>
+						<?php endif; ?>
+					</td>
+				</tr>
+			</table>
+			<?php submit_button( 'Save settings' ); ?>
+		</form>
+	</div>
+	<?php
 }
 
 add_action( 'rest_api_init', function () {
@@ -3041,7 +3273,7 @@ function sitebridge_acf_fields_read_rest( WP_REST_Request $req ) {
 					continue;
 				}
 				// v1.22.1: a seamless clone's sub-fields arrive from acf_get_fields()
-				// with COMPOSITE keys ("{cloneKey}_{subKey}") — the Escondido canary
+				// with COMPOSITE keys ("{cloneKey}_{subKey}") — the canary site
 				// read every hero field as null because get_field() by a composite
 				// key resolves nothing outside ACF's clone-loading context (the
 				// same fact the write route refuses to write through). Reading by
@@ -3968,6 +4200,10 @@ add_action( 'admin_menu', function () {
 		'dashicons-randomize',
 		80
 	);
+	// Same slug as the top-level page, so the first submenu reads "Redirects"
+	// instead of repeating "SiteBridge AI".
+	add_submenu_page( 'sitebridge-ai', 'SiteBridge AI — Redirects', 'Redirects', 'manage_options', 'sitebridge-ai', 'sitebridge_admin_redirects_page' );
+	add_submenu_page( 'sitebridge-ai', 'SiteBridge AI — Settings', 'Settings', 'manage_options', 'sitebridge-ai-settings', 'sitebridge_admin_settings_page' );
 } );
 
 function sitebridge_admin_redirects_page() {

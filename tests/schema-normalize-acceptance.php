@@ -11,6 +11,11 @@
  * array / single-object shapes, the template path, invalid JSON (printed
  * unchanged + logged), the <\/ escape on re-encoded output, and stored data never written.
  *
+ * v1.24.1: Rule 2 as a per-site setting — fresh install off, upgrade migrated
+ * on once (and recorded), activation footprint detection, turning it off
+ * restores Product output, REST bam/v1/settings, filter override, the
+ * settings screen — with Rule 1 asserted to run in every state.
+ *
  * Run:  php tests/schema-normalize-acceptance.php   (exit 0 = all passed)
  */
 
@@ -86,7 +91,9 @@ class WP_REST_Request implements ArrayAccess {
 class FakeWpdb {
 	public $posts = 'wp_posts';
 	public $postmeta = 'wp_postmeta';
+	public $options = 'wp_options';
 	public $content = '';
+	public function esc_like( $s ) { return addcslashes( $s, '_%\\' ); }
 	public $writes = 0;
 	public function prepare( $sql, ...$args ) { return $sql; }
 	public function get_var( $q ) { return $this->content; }
@@ -102,7 +109,15 @@ $GLOBALS['META']  = array(); // post_id => _bam_schema_jsonld
 $GLOBALS['PTYPE'] = 'page';
 $GLOBALS['QID']   = 42;
 $GLOBALS['META_WRITES'] = 0;
-function apply_filters( $tag, $value ) { return $value; }
+// Filters a test registers itself (the plugin's own add_filter calls stay no-ops).
+$GLOBALS['TEST_FILTERS'] = array();
+function apply_filters( $tag, $value ) {
+	return isset( $GLOBALS['TEST_FILTERS'][ $tag ] ) ? call_user_func( $GLOBALS['TEST_FILTERS'][ $tag ], $value ) : $value;
+}
+function check_admin_referer( $a ) { return true; }
+function wp_nonce_field( $a ) { echo '<input type="hidden" name="_wpnonce" value="x" />'; }
+function submit_button( $t = 'Save' ) { echo '<input type="submit" value="' . $t . '" />'; }
+function wp_unslash( $v ) { return $v; }
 function is_singular() { return true; }
 function get_queried_object_id() { return $GLOBALS['QID']; }
 function get_post_type( $id ) { return $GLOBALS['PTYPE']; }
@@ -144,7 +159,8 @@ function section( $t ) { echo "\n\033[1m$t\033[0m\n"; }
 /** What wp_head prints for $raw stored per-post schema. */
 function printed( $raw, $template = null ) {
 	$GLOBALS['META'] = $raw === null ? array() : array( 42 => $raw );
-	$GLOBALS['OPT']  = $template === null ? array() : array( 'bam_schema_template_page' => $template );
+	unset( $GLOBALS['OPT']['bam_schema_template_page'] ); // other options (the Rule 2 setting) persist
+	if ( $template !== null ) { $GLOBALS['OPT']['bam_schema_template_page'] = $template; }
 	ob_start();
 	sitebridge_schema_print_head();
 	return ob_get_clean();
@@ -166,6 +182,10 @@ function review( $v, $best = null ) {
 	return array( '@type' => 'Review', 'author' => array( '@type' => 'Person', 'name' => 'A' ), 'reviewRating' => $rr );
 }
 function enc( $d ) { return json_encode( $d, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE ); }
+
+// The v1.24.0 sections below model an UPGRADED install: Rule 2 on, set
+// directly (no update_option, so the zero-writes assertions still hold).
+$GLOBALS['OPT']['sitebridge_schema_product_to_service'] = '1';
 
 $BIZ = array( '@type' => 'HVACBusiness', '@id' => 'https://example.com/#localbusiness', 'name' => 'Acme Water' );
 
@@ -291,6 +311,112 @@ $d = dec( printed( enc( array( '@type' => 'Product', 'name' => 'a </script> b' )
 ok( $d['name'] === 'a </script> b', 're-encoded output still goes through the </ escape (decodes back intact)' );
 ok( strpos( printed( enc( array( '@type' => 'Product', 'name' => 'a </script> b' ) ) ), '</script> b' ) === false, 'no raw </script> inside the tag' );
 ok( sitebridge_schema_normalize( '', 1 ) === '' && sitebridge_schema_normalize( '   ', 1 ) === '   ', 'empty input passes through' );
+
+// ===========================================================================
+// v1.24.1 — Rule 2 is a per-site setting; Rule 1 always on.
+// ===========================================================================
+$BARE    = enc( array( '@context' => 'https://schema.org', '@graph' => array( $BIZ,
+	array( '@type' => 'Product', '@id' => 'https://example.com/s/#product', 'name' => 'Install', 'brand' => 'Acme', 'description' => 'D' ) ) ) );
+$REVIEWD = enc( array( '@type' => 'Product', 'name' => 'R', 'review' => array( review( '5' ), review( '4' ), review( '5' ) ) ) );
+function reset_site( array $opts = array() ) { $GLOBALS['OPT'] = $opts; $GLOBALS['OPT_WRITES'] = 0; $GLOBALS['wpdb']->content = ''; $GLOBALS['TEST_FILTERS'] = array(); }
+function setting_opt() { return isset( $GLOBALS['OPT']['sitebridge_schema_product_to_service'] ) ? $GLOBALS['OPT']['sitebridge_schema_product_to_service'] : null; }
+function migration() { $m = get_option( 'sitebridge_migrations', array() ); return isset( $m['1.24.1-schema-product-to-service'] ) ? $m['1.24.1-schema-product-to-service'] : null; }
+function is_service_output( $html ) { $d = dec( $html ); return $d['@graph'][1]['@type'] === 'Service' && $d['@graph'][1]['@id'] === 'https://example.com/s/#service'; }
+function rule1_ran() { global $REVIEWD; $d = dec( printed( $REVIEWD ) ); return isset( $d['aggregateRating'] ) && $d['aggregateRating']['ratingValue'] === 4.7 && $d['review'][0]['reviewRating']['ratingValue'] === 5; }
+
+section( 'fresh install: Rule 2 off by default' );
+reset_site();
+ok( printed( $BARE ) === legacy_print( $BARE ), 'option missing entirely → Product unchanged (default off)' );
+sitebridge_activate_migrations();
+ok( setting_opt() === '0', 'activation with no prior footprint stores the setting off' );
+$m = migration();
+ok( $m !== null && $m['context'] === 'fresh_install' && $m['product_to_service'] === false && isset( $m['ran_at'] ) && $m['plugin_version'] === '1.24.1', 'migration recorded: fresh_install, off, with time + version' );
+ok( printed( $BARE ) === legacy_print( $BARE ), 'fresh install leaves the Product unchanged (byte-identical)' );
+ok( rule1_ran(), 'Rule 1 still runs on a fresh install' );
+$w = $GLOBALS['OPT_WRITES'];
+sitebridge_run_migrations();
+ok( setting_opt() === '0' && $GLOBALS['OPT_WRITES'] === $w, 'the init upgrade path is a no-op afterwards (no writes, stays off)' );
+
+section( 'upgrade from ≤1.24.0: migrated on, once' );
+reset_site( array( 'bam_redirects' => array() ) ); // a 1.24.0 site: no setting, no migration record
+sitebridge_run_migrations();
+ok( setting_opt() === '1', 'first load after the update turns the setting on' );
+ok( migration()['context'] === 'upgrade' && migration()['product_to_service'] === true && migration()['kept_existing'] === false, 'migration recorded: upgrade, on' );
+ok( is_service_output( printed( $BARE ) ), 'upgraded install converts the bare Product to a Service' );
+ok( rule1_ran(), 'Rule 1 still runs on an upgraded install' );
+$w = $GLOBALS['OPT_WRITES'];
+sitebridge_run_migrations(); sitebridge_run_migrations();
+ok( $GLOBALS['OPT_WRITES'] === $w, 'runs once: later loads write nothing' );
+sitebridge_activate_migrations();
+ok( setting_opt() === '1' && $GLOBALS['OPT_WRITES'] === $w && migration()['context'] === 'upgrade', 'deactivate/reactivate later does not reset it' );
+reset_site( array( 'sitebridge_schema_product_to_service' => '0' ) );
+sitebridge_run_migrations();
+ok( setting_opt() === '0' && migration()['kept_existing'] === true, 'an already-present value is kept, only recorded' );
+
+section( 'activation on a site that already used the plugin (updated while deactivated)' );
+foreach ( array(
+	'redirects option'  => array( array( 'bam_redirects' => array( array( 'source' => '/a', 'target' => '/b' ) ) ), '' ),
+	'republish log'     => array( array( 'sitebridge_republish_log' => array() ), '' ),
+	'schema in the DB'  => array( array(), '1' ), // a bam_schema_template_* option or _bam_schema_jsonld meta row
+) as $label => $case ) {
+	reset_site( $case[0] );
+	$GLOBALS['wpdb']->content = $case[1];
+	sitebridge_activate_migrations();
+	ok( setting_opt() === '1' && migration()['context'] === 'upgrade_on_activation', "$label → treated as upgrade, on" );
+}
+
+section( 'turning the setting off restores Product output' );
+reset_site();
+sitebridge_run_migrations(); // upgraded site, on
+ok( is_service_output( printed( $BARE ) ), 'on → Service' );
+$r = sitebridge_settings_rest_set( new WP_REST_Request( array( 'schema_product_to_service' => false ) ) );
+ok( $r['saved'] === true && $r['changed'] === array( 'schema_product_to_service' ) && setting_opt() === '0', 'REST POST false stores off' );
+ok( $r['settings']['schema_product_to_service'] === false && $r['effective']['schema_product_to_service'] === false, 'response reports stored + effective off' );
+ok( printed( $BARE ) === legacy_print( $BARE ), 'off → Product output restored, byte-identical' );
+ok( rule1_ran(), 'Rule 1 still runs with the setting off' );
+$r = sitebridge_settings_rest_set( new WP_REST_Request( array( 'schema_product_to_service' => 'true' ) ) );
+ok( setting_opt() === '1' && is_service_output( printed( $BARE ) ), 'REST POST "true" turns it back on' );
+$r = sitebridge_settings_rest_set( new WP_REST_Request( array( 'schema_product_to_service' => true ) ) );
+ok( $r['changed'] === array(), 'no-op save reports nothing changed' );
+
+section( 'REST settings route' );
+$g = sitebridge_settings_rest_get( new WP_REST_Request() );
+ok( $g['plugin_version'] === '1.24.1' && $g['settings'] === array( 'schema_product_to_service' => true ), 'GET returns version + stored settings' );
+ok( $g['effective']['schema_normalize'] === true && $g['overridden_by_filter']['schema_product_to_service'] === false, 'GET returns effective values and override flag' );
+ok( isset( $g['migrations']['1.24.1-schema-product-to-service'] ), 'GET returns the migration record' );
+$w = $GLOBALS['OPT_WRITES'];
+$e = sitebridge_settings_rest_set( new WP_REST_Request( array( 'schema_product_to_service' => 'maybe' ) ) );
+ok( is_wp_error( $e ) && $e->code === 'invalid_setting' && $e->data['status'] === 400 && $GLOBALS['OPT_WRITES'] === $w, 'non-boolean → 400, nothing written' );
+$e = sitebridge_settings_rest_set( new WP_REST_Request( array() ) );
+ok( is_wp_error( $e ) && $e->code === 'no_settings', 'no known setting → 400' );
+
+section( 'filter overrides the stored setting' );
+reset_site( array( 'sitebridge_schema_product_to_service' => '0' ) );
+$GLOBALS['TEST_FILTERS']['sitebridge_schema_product_to_service'] = function () { return true; };
+ok( is_service_output( printed( $BARE ) ), 'stored off + filter true → Service' );
+$g = sitebridge_settings_rest_get( new WP_REST_Request() );
+ok( $g['settings']['schema_product_to_service'] === false && $g['effective']['schema_product_to_service'] === true && $g['overridden_by_filter']['schema_product_to_service'] === true, 'GET shows stored off, effective on, overridden' );
+reset_site( array( 'sitebridge_schema_product_to_service' => '1' ) );
+$GLOBALS['TEST_FILTERS']['sitebridge_schema_product_to_service'] = '__return_false_stub';
+function __return_false_stub() { return false; }
+ok( printed( $BARE ) === legacy_print( $BARE ), 'stored on + filter false → Product unchanged' );
+ok( rule1_ran(), 'Rule 1 unaffected by the filter' );
+
+section( 'settings screen' );
+reset_site( array( 'sitebridge_schema_product_to_service' => '1' ) );
+ob_start(); sitebridge_admin_settings_page(); $html = ob_get_clean();
+ok( strpos( $html, 'name="schema_product_to_service"' ) !== false && strpos( $html, 'checked="checked"' ) !== false, 'renders the checkbox, checked when on' );
+ok( strpos( $html, 'Print a Product with no offers, reviews or rating as a Service' ) !== false, 'with its one-line explanation' );
+$_POST = array( 'sitebridge_settings_action' => 'save' ); // checkbox unticked → absent from POST
+ob_start(); sitebridge_admin_settings_page(); $html = ob_get_clean();
+ok( setting_opt() === '0' && strpos( $html, 'checked="checked"' ) === false && strpos( $html, 'Settings saved.' ) !== false, 'saving with the box unticked turns it off' );
+$_POST = array( 'sitebridge_settings_action' => 'save', 'schema_product_to_service' => '1' );
+ob_start(); sitebridge_admin_settings_page(); ob_end_clean();
+ok( setting_opt() === '1', 'saving with the box ticked turns it on' );
+$_POST = array();
+$GLOBALS['TEST_FILTERS']['sitebridge_schema_product_to_service'] = '__return_false_stub';
+ob_start(); sitebridge_admin_settings_page(); $html = ob_get_clean();
+ok( strpos( $html, 'Overridden in code' ) !== false, 'screen says when a filter overrides it' );
 
 @unlink( $LOG );
 echo "\n$PASS passed, $FAIL failed\n";
