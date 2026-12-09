@@ -14,7 +14,8 @@
  * v1.24.1: Rule 2 as a per-site setting — fresh install off, upgrade migrated
  * on once (and recorded), activation footprint detection, turning it off
  * restores Product output, REST bam/v1/settings, filter override, the
- * settings screen — with Rule 1 asserted to run in every state.
+ * settings screen — with Rule 1 asserted to run in every state. Rule 0:
+ * price-less Offers dropped (logged) before Rules 1/2; priced ones untouched.
  *
  * Run:  php tests/schema-normalize-acceptance.php   (exit 0 = all passed)
  */
@@ -417,6 +418,53 @@ $_POST = array();
 $GLOBALS['TEST_FILTERS']['sitebridge_schema_product_to_service'] = '__return_false_stub';
 ob_start(); sitebridge_admin_settings_page(); $html = ob_get_clean();
 ok( strpos( $html, 'Overridden in code' ) !== false, 'screen says when a filter overrides it' );
+
+section( 'Rule 0: price-less Offers dropped before Rules 1 and 2' );
+reset_site( array( 'sitebridge_schema_product_to_service' => '1' ) );
+$NOPRICE = array( '@type' => 'Offer', 'availability' => 'https://schema.org/InStock', 'url' => 'https://example.com/s/' );
+$PRICED  = array( '@type' => 'Offer', 'price' => '199.00', 'priceCurrency' => 'USD' );
+$prod    = function ( array $extra ) use ( $BIZ ) {
+	return enc( array( '@context' => 'https://schema.org', '@graph' => array( $BIZ,
+		array_merge( array( '@type' => 'Product', '@id' => 'https://example.com/s/#product', 'name' => 'Install', 'brand' => 'Acme', 'description' => 'D' ), $extra ) ) ) );
+};
+$before = log_text();
+$d = dec( printed( $prod( array( 'offers' => $NOPRICE ) ) ) );
+ok( $d['@graph'][1]['@type'] === 'Service' && $d['@graph'][1]['@id'] === 'https://example.com/s/#service' && ! isset( $d['@graph'][1]['offers'] ), 'price-less Offer, no reviews → offers removed, becomes a Service' );
+$new = substr( log_text(), strlen( $before ) );
+ok( strpos( $new, 'dropped 1 price-less Offer(s) from Product https://example.com/s/#product' ) !== false && strpos( $new, 'offers key removed' ) !== false && strpos( $new, 'post 42' ) !== false, 'the drop is logged (post, Product @id, count, outcome)' );
+
+$d = dec( printed( $prod( array( 'offers' => array( $NOPRICE ), 'review' => array( review( '5' ), review( '5' ), review( '5' ) ) ) ) ) );
+$p = $d['@graph'][1];
+ok( $p['@type'] === 'Product' && $p['@id'] === 'https://example.com/s/#product', 'price-less Offer + 3 reviews → stays a Product' );
+ok( ! array_key_exists( 'offers', $p ), '… with no offers key' );
+ok( $p['aggregateRating'] === array( '@type' => 'AggregateRating', 'ratingValue' => 5.0, 'reviewCount' => 3, 'bestRating' => 5 ), '… and aggregateRating 5.0 / 3 / 5' );
+
+$raw = json_encode( json_decode( $prod( array( 'offers' => $PRICED ) ) ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES );
+$before = log_text();
+ok( printed( $raw ) === legacy_print( $raw ), 'priced Offer → unchanged, byte-identical' );
+ok( log_text() === $before, '… and nothing logged' );
+foreach ( array(
+	'priceSpecification.price'          => array( '@type' => 'Offer', 'priceSpecification' => array( '@type' => 'UnitPriceSpecification', 'price' => 19, 'priceCurrency' => 'USD' ) ),
+	'priceSpecification array w/ price' => array( '@type' => 'Offer', 'priceSpecification' => array( array( '@type' => 'PriceSpecification' ), array( 'price' => '5' ) ) ),
+	'price 0 (free)'                    => array( '@type' => 'Offer', 'price' => 0, 'priceCurrency' => 'USD' ),
+	'AggregateOffer with lowPrice'      => array( '@type' => 'AggregateOffer', 'lowPrice' => '10', 'highPrice' => '20', 'priceCurrency' => 'USD' ),
+) as $label => $offer ) {
+	$raw = $prod( array( 'offers' => $offer ) );
+	ok( printed( $raw ) === legacy_print( $raw ), "$label counts as priced → unchanged" );
+}
+
+$d = dec( printed( $prod( array( 'offers' => array( $NOPRICE, $PRICED, array( '@type' => 'Offer', 'price' => '' ) ) ) ) ) );
+$p = $d['@graph'][1];
+ok( $p['@type'] === 'Product' && $p['offers'] === array( $PRICED ), 'mixed array: price-less (and price "") dropped, priced kept, still an array → no Service' );
+$d = dec( printed( $prod( array( 'offers' => array( '@type' => 'Offer', 'priceSpecification' => array( '@type' => 'PriceSpecification', 'priceCurrency' => 'USD' ) ) ) ) ) );
+ok( $d['@graph'][1]['@type'] === 'Service', 'priceSpecification without a price is price-less → dropped' );
+$d = dec( printed( $prod( array( 'offers' => $NOPRICE, 'aggregateRating' => array( '@type' => 'AggregateRating', 'ratingValue' => 4, 'reviewCount' => 2 ) ) ) ) );
+ok( $d['@graph'][1]['@type'] === 'Product' && ! isset( $d['@graph'][1]['offers'] ) && $d['@graph'][1]['aggregateRating']['ratingValue'] === 4, 'Rule 0 applies even with an existing aggregateRating (Product kept, offers removed)' );
+
+reset_site( array( 'sitebridge_schema_product_to_service' => '0' ) );
+$d = dec( printed( $prod( array( 'offers' => $NOPRICE ) ) ) );
+ok( $d['@graph'][1]['@type'] === 'Product' && ! isset( $d['@graph'][1]['offers'] ), 'setting off: price-less Offer still dropped, Product kept (no Service)' );
+ok( rule1_ran(), 'Rule 1 unaffected' );
 
 @unlink( $LOG );
 echo "\n$PASS passed, $FAIL failed\n";
