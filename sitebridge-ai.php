@@ -393,7 +393,14 @@ function sitebridge_schema_print_head() {
  * array, and each element of any of those nodes' @graph. A node is a Product
  * when its @type is "Product" or an array containing "Product".
  *
- *  - aggregateRating present (non-empty) → left alone entirely.
+ *  - Rule 0 (v1.24.1), every Product, before the rules below: drop each Offer
+ *    in `offers` (single object or array) that has neither `price` nor
+ *    `priceSpecification.price` (priceSpecification may be an array: any
+ *    element with a price counts). An AggregateOffer counts as priced by
+ *    `lowPrice`. A price of 0 is a price. Non-object entries are kept. If
+ *    nothing is left, the `offers` key is removed; a surviving array stays an
+ *    array. Each drop is error_log'ged. Priced offers are never touched.
+ *  - aggregateRating present (non-empty) → no further rules.
  *  - review non-empty, no aggregateRating (offers or not — Google's "Multiple
  *    reviews without aggregateRating" fires either way) → every reviewRating.ratingValue and
  *    .bestRating cast to a number; aggregateRating appended: ratingValue = mean
@@ -455,6 +462,7 @@ function sitebridge_schema_normalize( $jsonld, $post_id = 0 ) {
 		if ( ! in_array( 'Product', $types, true ) ) {
 			continue;
 		}
+		$changed = sitebridge_schema_drop_priceless_offers( $node, $post_id ) || $changed; // Rule 0
 		if ( sitebridge_schema_has( $node, 'aggregateRating' ) ) {
 			continue; // the only thing that skips Rule 1
 		}
@@ -495,6 +503,61 @@ function sitebridge_schema_normalize( $jsonld, $post_id = 0 ) {
 		return $jsonld;
 	}
 	return $out;
+}
+
+/** True when an Offer carries a price (see Rule 0 in the normalize docblock). */
+function sitebridge_schema_offer_has_price( $offer ) {
+	if ( sitebridge_schema_has( $offer, 'price' ) ) {
+		return true;
+	}
+	$types = isset( $offer->{'@type'} ) ? (array) $offer->{'@type'} : array();
+	if ( in_array( 'AggregateOffer', $types, true ) && sitebridge_schema_has( $offer, 'lowPrice' ) ) {
+		return true;
+	}
+	if ( isset( $offer->priceSpecification ) ) {
+		$specs = is_array( $offer->priceSpecification ) ? $offer->priceSpecification : array( $offer->priceSpecification );
+		foreach ( $specs as $spec ) {
+			if ( is_object( $spec ) && sitebridge_schema_has( $spec, 'price' ) ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+/** Rule 0. Mutates $node; returns true when an Offer was dropped. */
+function sitebridge_schema_drop_priceless_offers( $node, $post_id ) {
+	if ( ! isset( $node->offers ) ) {
+		return false;
+	}
+	$is_list = is_array( $node->offers );
+	$offers  = $is_list ? $node->offers : array( $node->offers );
+	$kept    = array();
+	$dropped = 0;
+	foreach ( $offers as $offer ) {
+		if ( is_object( $offer ) && ! sitebridge_schema_offer_has_price( $offer ) ) {
+			$dropped++;
+		} else {
+			$kept[] = $offer;
+		}
+	}
+	if ( $dropped === 0 ) {
+		return false;
+	}
+	if ( ! $kept ) {
+		unset( $node->offers );
+	} else {
+		$node->offers = $is_list ? $kept : $kept[0];
+	}
+	$label = isset( $node->{'@id'} ) && is_string( $node->{'@id'} ) ? $node->{'@id'} : ( isset( $node->name ) && is_string( $node->name ) ? '"' . $node->name . '"' : '(no @id or name)' );
+	error_log( sprintf(
+		'SiteBridge AI: schema on post %d — dropped %d price-less Offer(s) from Product %s (%s).',
+		(int) $post_id,
+		$dropped,
+		$label,
+		$kept ? count( $kept ) . ' priced offer(s) kept' : 'offers key removed'
+	) );
+	return true;
 }
 
 /** A property is present when set and not null / "" / [] / {}. */

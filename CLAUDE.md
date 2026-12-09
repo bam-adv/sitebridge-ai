@@ -71,6 +71,14 @@ Namespaces: `SITEBRIDGE_NS` / `SITEBRIDGE_SCHEMA_NS` (both `bam/*`).
   switch); `POST {schema_product_to_service: bool}` (true/false/1/0/"on"/"off"…; anything else 400
   `invalid_setting`, no known key 400 `no_settings`, nothing written on error) → same payload +
   `saved`, `changed[]`. The admin screen and the route share `sitebridge_settings_save()`.
+  **v1.24.1 — Rule 0, price-less Offers** (`sitebridge_schema_drop_priceless_offers()`), on
+  every Product BEFORE Rules 1/2: an Offer in `offers` (object or array) with neither `price` nor
+  `priceSpecification.price` (any element, if `priceSpecification` is an array) is dropped; an
+  `AggregateOffer` counts as priced by `lowPrice`; `0` is a price; non-object entries are kept. No
+  offers left → the key is removed (so Rule 2 can then turn the Product into a Service, if the
+  setting is on); survivors keep their array/object shape. Every drop is `error_log`ged (post,
+  Product `@id`/name, count) — on each render of that page, since nothing is stored. Priced offers
+  are never touched; a page with only priced offers stays byte-identical.
 - **Nav**: `/nav`, `/nav/add-link`, `/nav/remove-link`, `/nav/replace-link`, `/nav/remove-item` —
   edits the desktop ACF nav option `main_nav_settings_version_2`. (`main_nav_version` is only READ,
   by `GET /nav` — no writer bumps it, and never has. If the theme ever keys a nav cache off that
@@ -347,7 +355,7 @@ host NOT matched — and the chains report incl. fixing via re-import), absolute
 `flattened_through`), and regressions (invalid regex, in-place update, regex sources never
 flatten).
 
-`php tests/schema-normalize-acceptance.php` — 84 assertions over the v1.24 schema normalizer,
+`php tests/schema-normalize-acceptance.php` — 100 assertions over the v1.24 schema normalizer,
 driving the real `wp_head` printer against stubbed meta/options: the five spec tests (3×"5" →
 5.0/3/5 with numeric ratings; 5/4/5 → 4.7; bare Product → Service; offers + reviews gets aggregateRating, offers alone unchanged; no-Product
 pages byte-identical to the v1.23 printer), `@graph` / top-level array / single-object shapes,
@@ -356,7 +364,10 @@ printed unchanged + logged, and zero meta/option writes. (v1.24.1) Rule 2 as a s
 upgrade migrated on once and recorded (Service), activation footprint detection, turning it off
 restores Product output byte-identically, `bam/v1/settings` GET/POST + validation, filter
 override both ways, the settings screen — Rule 1 asserted in every state. The existing sections
-run as an upgraded install (setting on).
+run as an upgraded install (setting on). Rule 0: price-less Offer + no reviews → Service (logged),
+price-less Offer + 3 reviews → Product with aggregateRating and no `offers`, priced Offer
+byte-identical (incl. `priceSpecification.price`, array specs, price 0, AggregateOffer
+`lowPrice`), mixed arrays, existing aggregateRating, and the setting off.
 
 `php tests/purge-acceptance.php` — the purge route's NitroPack branch, one subprocess per
 `function_exists()`/`defined()` state (present/connected, disconnected, API-throws, legacy
